@@ -82,6 +82,12 @@ double-clicks it. No Python, no network.
 |---|---|
 | ![Integrity](docs/img/integrity.png) | ![Data source](docs/img/source.png) |
 
+**List sorting.** Every list (posts, pages, attachments, comments, categories, tags, users, raw
+records) has a sort bar above it: pick a field (created, modified, title, word count, comments,
+author, file size, registration date, …) and toggle ascending / descending. Text sorts
+alphabetically (pinyin-aware), numbers numerically, empty values always sink to the bottom; each
+list remembers its own sort across filters and searches.
+
 ## Two data sources
 
 | Input | Where the data comes from | UI difference |

@@ -11,6 +11,7 @@
   const S = {
     nav: 'overview', view: 'overview', q: '', ftype: '',
     fstatus: '', sel: null, selScroll: true, rec: null, exported: null,
+    sort: {},   // 每个列表各自记住排序：{ [scope]: { key, dir } }
   };
 
   const $ = (s, r = document) => r.querySelector(s);
@@ -440,6 +441,155 @@
   /* ----------------------------------------------------------- 过滤 */
   function matchQ(hay, q) { return hay.toLowerCase().includes(q); }
 
+  /* ----------------------------------------------------------- 排序
+   * 每个列表用一套排序定义：字段（key）、中文名（label）、类型（num|str）、
+   * 换字段时的默认方向（desc|asc）。点方向按钮可在升序/降序间切换。
+   * 字符串按拼音/字母排，数字按数值排，空值永远排在最后。
+   */
+  const COLLATOR = new Intl.Collator('zh-Hans-CN', { numeric: true, sensitivity: 'base' });
+
+  const SORT_DEFS = {
+    posts: {
+      default: { key: 'created', dir: 'desc' },
+      options: [
+        ['created', '创建时间', 'num', 'desc'],
+        ['modified', '修改时间', 'num', 'desc'],
+        ['title', '标题', 'str', 'asc'],
+        ['chars', '字数', 'num', 'desc'],
+        ['commentsNum', '评论数', 'num', 'desc'],
+        ['author', '作者', 'str', 'asc'],
+        ['fileSize', '文件大小', 'num', 'desc'],
+        ['cid', '内容 ID', 'num', 'desc'],
+      ],
+      get: {
+        created: r => r.created, modified: r => r.modified, title: r => r.title,
+        chars: r => r.chars, commentsNum: r => r.commentsNum, author: r => r.author,
+        fileSize: r => r.fileSize, cid: r => r.cid,
+      },
+    },
+    comments: {
+      default: { key: 'created', dir: 'desc' },
+      options: [
+        ['created', '时间', 'num', 'desc'],
+        ['author', '评论者', 'str', 'asc'],
+        ['postTitle', '所属文章', 'str', 'asc'],
+        ['coid', '评论 ID', 'num', 'desc'],
+      ],
+      get: {
+        created: r => r.created, author: r => r.author,
+        postTitle: r => r.postTitle, coid: r => r.coid,
+      },
+    },
+    categories: {
+      default: { key: 'order', dir: 'asc' },
+      options: [
+        ['name', '名称', 'str', 'asc'],
+        ['actual', '文章数', 'num', 'desc'],
+        ['count', '记录计数', 'num', 'desc'],
+        ['order', '排序值', 'num', 'asc'],
+        ['mid', '分类 ID', 'num', 'asc'],
+      ],
+      get: {
+        name: r => r.name, actual: r => r.actual, count: r => r.count,
+        order: r => r.order, mid: r => r.mid,
+      },
+    },
+    tags: {
+      default: { key: 'actual', dir: 'desc' },
+      options: [
+        ['name', '名称', 'str', 'asc'],
+        ['actual', '文章数', 'num', 'desc'],
+        ['count', '记录计数', 'num', 'desc'],
+        ['order', '排序值', 'num', 'asc'],
+        ['mid', '标签 ID', 'num', 'asc'],
+      ],
+      get: {
+        name: r => r.name, actual: r => r.actual, count: r => r.count,
+        order: r => r.order, mid: r => r.mid,
+      },
+    },
+    users: {
+      default: { key: 'posts', dir: 'desc' },
+      options: [
+        ['screenName', '显示名', 'str', 'asc'],
+        ['name', '用户名', 'str', 'asc'],
+        ['group', '用户组', 'str', 'asc'],
+        ['created', '注册时间', 'num', 'desc'],
+        ['posts', '文章数', 'num', 'desc'],
+        ['comments', '评论数', 'num', 'desc'],
+        ['logged', '最近登录', 'num', 'desc'],
+        ['uid', '用户 ID', 'num', 'asc'],
+      ],
+      get: {
+        screenName: r => r.screenName || r.name, name: r => r.name,
+        group: r => r.groupLabel, created: r => r.created, posts: r => r.posts,
+        comments: r => r.comments, logged: r => r.logged, uid: r => r.uid,
+      },
+    },
+    records: {
+      default: { key: 'seq', dir: 'asc' },
+      options: [
+        ['seq', '序号', 'num', 'asc'],
+        ['offset', '文件偏移', 'num', 'asc'],
+        ['bodyLen', '正文长度', 'num', 'desc'],
+        ['fields', '字段数', 'num', 'desc'],
+        ['table', '数据表', 'str', 'asc'],
+        ['typeId', '类型编号', 'num', 'asc'],
+      ],
+      get: {
+        seq: r => r.seq, offset: r => r.offset, bodyLen: r => r.bodyLen,
+        fields: r => r.fields, table: r => r.table, typeId: r => r.typeId,
+      },
+    },
+  };
+
+  function sortState(scope) {
+    const def = SORT_DEFS[scope];
+    if (!def) return { key: '', dir: 'asc' };
+    if (!S.sort[scope] || !def.get[S.sort[scope].key]) {
+      S.sort[scope] = { ...def.default };
+    }
+    return S.sort[scope];
+  }
+
+  function sortRows(scope, rows) {
+    const def = SORT_DEFS[scope];
+    if (!def) return rows;
+    const state = sortState(scope);
+    const option = def.options.find(o => o[0] === state.key) || def.options[0];
+    const type = option[2];
+    const get = def.get[state.key];
+    const sign = state.dir === 'asc' ? 1 : -1;
+    return rows.slice().sort((a, b) => {
+      const va = get(a), vb = get(b);
+      const ea = va === null || va === undefined || va === '';
+      const eb = vb === null || vb === undefined || vb === '';
+      if (ea || eb) return ea && eb ? 0 : (ea ? 1 : -1);
+      let cmp;
+      if (type === 'num') {
+        const na = Number(va), nb = Number(vb);
+        cmp = (Number.isNaN(na) ? 0 : na) - (Number.isNaN(nb) ? 0 : nb);
+      } else {
+        cmp = COLLATOR.compare(String(va), String(vb));
+      }
+      return cmp * sign;
+    });
+  }
+
+  function sortBar(scope) {
+    const def = SORT_DEFS[scope];
+    if (!def) return '';
+    const state = sortState(scope);
+    const options = def.options.map(([key, label]) =>
+      `<option value="${key}"${key === state.key ? ' selected' : ''}>${label}</option>`).join('');
+    return `<div class="sort-bar">
+      <span class="sort-label">排序</span>
+      <select class="sort-key" data-sort="${scope}" aria-label="排序字段">${options}</select>
+      <button type="button" class="sort-dir" data-sortdir="${scope}"
+        title="点击切换升序 / 倒序">${state.dir === 'asc' ? '↑ 升序' : '↓ 倒序'}</button>
+    </div>`;
+  }
+
   function filteredPosts() {
     const q = S.q.trim().toLowerCase();
     return A.posts.filter(p => {
@@ -580,7 +730,7 @@
 
   /* ----------------------------------------------------------- 内容列表 */
   function viewPosts() {
-    const rows = filteredPosts();
+    const rows = sortRows('posts', filteredPosts());
     const statuses = [['', '全部状态'], ['publish', '已发布'], ['hidden', '草稿'], ['private', '私密']];
     const types = [['', '全部'], ['post', '文章'], ['page', '页面'], ['attachment', '附件']];
     const head = `
@@ -588,7 +738,8 @@
       <span class="count-note">${nf(rows.length)} 条</span>
       <div style="flex:1 1 100%;display:flex;gap:6px;margin-top:2px">
         ${statuses.map(([v, l]) => `<span class="chip${S.fstatus === v ? ' on' : ''}" data-fstatus="${v}">${l}</span>`).join('')}
-      </div>`;
+      </div>
+      ${sortBar('posts')}`;
     const list = rows.length
       ? rows.slice(0, 400).map(rowPost).join('') +
         (rows.length > 400 ? `<div class="empty">仅显示前 400 条，请用搜索缩小范围</div>` : '')
@@ -926,8 +1077,8 @@ body.dark .cmt .h b, body.dark .prose th { color: #ece7dc; }`;
   }
 
   function viewComments() {
-    const rows = filteredComments();
-    const head = `<span class="count-note" style="margin-left:0">${nf(rows.length)} 条</span>`;
+    const rows = sortRows('comments', filteredComments());
+    const head = `<span class="count-note" style="margin-left:0">${nf(rows.length)} 条</span>${sortBar('comments')}`;
     const list = rows.slice(0, 400).map(c => `
       <div class="row${S.sel === c.coid ? ' on' : ''}" data-coid="${c.coid}">
         <div class="row-t">${esc(c.author)} <span class="dim" style="font-weight:400">评论了</span> ${esc(c.postTitle || '(未知文章)')}</div>
@@ -972,10 +1123,12 @@ body.dark .cmt .h b, body.dark .prose th { color: #ece7dc; }`;
   /* ----------------------------------------------------------- 分类/标签 */
   function viewMetas() {
     const isTag = S.ftype === 'tag';
+    const scope = isTag ? 'tags' : 'categories';
     const rows = isTag ? A.metas.tags : A.metas.categories;
     const q = S.q.trim().toLowerCase();
-    const shown = rows.filter(r => !q || (r.name + r.slug + r.description).toLowerCase().includes(q));
-    const head = `<span class="count-note" style="margin-left:0">${nf(shown.length)} 个</span>`;
+    const shown = sortRows(scope, rows.filter(
+      r => !q || (r.name + r.slug + r.description).toLowerCase().includes(q)));
+    const head = `<span class="count-note" style="margin-left:0">${nf(shown.length)} 个</span>${sortBar(scope)}`;
     const list = shown.map(m => `
       <div class="row${S.sel === m.mid ? ' on' : ''}" data-mid="${m.mid}">
         <div class="row-t">${esc(m.name)}</div>
@@ -1013,9 +1166,9 @@ body.dark .cmt .h b, body.dark .prose th { color: #ece7dc; }`;
   /* ----------------------------------------------------------- 用户 */
   function viewUsers() {
     const q = S.q.trim().toLowerCase();
-    const rows = A.users.filter(u => !q ||
-      [u.name, u.screenName, u.mail, u.groupLabel].join(' ').toLowerCase().includes(q));
-    const head = `<span class="count-note" style="margin-left:0">${nf(rows.length)} 人</span>`;
+    const rows = sortRows('users', A.users.filter(u => !q ||
+      [u.name, u.screenName, u.mail, u.groupLabel].join(' ').toLowerCase().includes(q)));
+    const head = `<span class="count-note" style="margin-left:0">${nf(rows.length)} 人</span>${sortBar('users')}`;
     const list = rows.map(u => `
       <div class="row${S.sel === u.uid ? ' on' : ''}" data-uid="${u.uid}">
         <div class="row-t">${esc(u.screenName || u.name)}</div>
@@ -1305,10 +1458,10 @@ body.dark .cmt .h b, body.dark .prose th { color: #ece7dc; }`;
       RECORDS = await (await fetch('/api/records')).json();
     }
     const q = S.q.trim().toLowerCase();
-    const rows = RECORDS.filter(r => !q ||
+    const rows = sortRows('records', RECORDS.filter(r => !q ||
       String(r.seq).includes(q) || (r.table || '').toLowerCase().includes(q) ||
-      (r.preview || '').toLowerCase().includes(q));
-    const head = `<span class="count-note" style="margin-left:0">${nf(rows.length)} 条</span>`;
+      (r.preview || '').toLowerCase().includes(q)));
+    const head = `<span class="count-note" style="margin-left:0">${nf(rows.length)} 条</span>${sortBar('records')}`;
     const list = rows.slice(0, 500).map(r => `
       <div class="row${S.rec === r.seq ? ' on' : ''}" data-seq="${r.seq}">
         <div class="row-t"><span class="mono dim">#${r.seq}</span> ${esc(r.table || 'type ' + r.typeId)}
@@ -1468,9 +1621,24 @@ body.dark .cmt .h b, body.dark .prose th { color: #ece7dc; }`;
     S.selScroll = true;
   }
 
+  function rerenderListTop() {
+    S.selScroll = true;
+    rerender();
+    const ls = $('.list-scroll');
+    if (ls) ls.scrollTop = 0;
+  }
+
   /* ----------------------------------------------------------- 事件 */
   function bind() {
     document.addEventListener('click', e => {
+      const sortDir = e.target.closest('[data-sortdir]');
+      if (sortDir) {
+        const scope = sortDir.dataset.sortdir;
+        const state = sortState(scope);
+        state.dir = state.dir === 'asc' ? 'desc' : 'asc';
+        rerenderListTop();
+        return;
+      }
       const nav = e.target.closest('[data-nav]');
       if (nav) {
         const id = nav.dataset.nav;
@@ -1528,6 +1696,17 @@ body.dark .cmt .h b, body.dark .prose th { color: #ece7dc; }`;
       clearTimeout(timer);
       const v = e.target.value;
       timer = setTimeout(() => { S.q = v; rerender(); }, 140);
+    });
+
+    document.addEventListener('change', e => {
+      const sel = e.target.closest('select[data-sort]');
+      if (!sel) return;
+      const scope = sel.dataset.sort;
+      const def = SORT_DEFS[scope];
+      if (!def) return;
+      const option = def.options.find(o => o[0] === sel.value);
+      S.sort[scope] = { key: sel.value, dir: option ? option[3] : 'asc' };
+      rerenderListTop();
     });
 
     document.addEventListener('keydown', e => {
